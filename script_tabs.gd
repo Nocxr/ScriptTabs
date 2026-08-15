@@ -110,17 +110,62 @@ func _on_script_tab_close_pressed(index: int) -> void:
 	if index < 0 or index >= scripts.size():
 		return
 
-	# First make that script the active script.
-	EditorInterface.edit_script(scripts[index])
-	EditorInterface.set_main_screen_editor("Script")
+	var script := scripts[index]
+	var path := script.resource_path
+
+	# Don't close unsaved scripts automatically.
+	var unsaved_files := script_editor.get_unsaved_files()
+
+	if path in unsaved_files:
+		push_warning(
+			"Script has unsaved changes. Save it before closing: " + path
+		)
+
+		EditorInterface.edit_script(script)
+		EditorInterface.set_main_screen_editor("Script")
+		return
+
+	script_editor.close_file(path)
 
 	await get_tree().process_frame
+	_refresh_tabs()
 
-	# Use Godot's native Close action instead of close_file(),
-	# so unsaved changes still get Godot's normal warning.
-	if not _invoke_native_script_close(script_editor):
-		push_error("Could not invoke native Script Editor Close action")
 
+func _find_native_script_tab_bar(node: Node) -> TabBar:
+	var script_editor := EditorInterface.get_script_editor()
+	var open_scripts := script_editor.get_open_scripts()
+
+	if node is TabBar:
+		var tab_bar := node as TabBar
+
+		# Don't accidentally find our custom tab bar.
+		if tab_bar != script_tabs:
+			if tab_bar.tab_count == open_scripts.size():
+				if _tab_bar_matches_scripts(tab_bar, open_scripts):
+					return tab_bar
+
+	for child in node.get_children():
+		var found := _find_native_script_tab_bar(child)
+
+		if found != null:
+			return found
+
+	return null
+
+
+func _tab_bar_matches_scripts(
+	tab_bar: TabBar,
+	scripts: Array
+) -> bool:
+	for i in scripts.size():
+		var script: Script = scripts[i]
+		var expected_name := script.resource_path.get_file()
+
+		if tab_bar.get_tab_title(i) != expected_name:
+			return false
+
+	return true
+	
 
 # -------------------------------------------------------------------
 # Script tab synchronization
@@ -160,54 +205,6 @@ func _refresh_tabs() -> void:
 
 		if current_index != -1:
 			script_tabs.current_tab = current_index
-
-
-# -------------------------------------------------------------------
-# Native script close
-# -------------------------------------------------------------------
-
-func _invoke_native_script_close(script_editor: ScriptEditor) -> bool:
-	var popup := _find_script_close_popup(script_editor)
-
-	if popup == null:
-		return false
-
-	for i in popup.item_count:
-		if popup.get_item_text(i) == "Close":
-			popup.id_pressed.emit(
-				popup.get_item_id(i)
-			)
-			return true
-
-	return false
-
-
-func _find_script_close_popup(node: Node) -> PopupMenu:
-	if node is PopupMenu:
-		var popup := node as PopupMenu
-
-		var has_close := false
-		var has_close_all := false
-
-		for i in popup.item_count:
-			var text := popup.get_item_text(i)
-
-			if text == "Close":
-				has_close = true
-
-			elif text == "Close All":
-				has_close_all = true
-
-		if has_close and has_close_all:
-			return popup
-
-	for child in node.get_children():
-		var found := _find_script_close_popup(child)
-
-		if found != null:
-			return found
-
-	return null
 
 
 # -------------------------------------------------------------------
