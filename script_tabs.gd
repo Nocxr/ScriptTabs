@@ -1,26 +1,36 @@
 @tool
 extends EditorPlugin
 
+
 var script_tabs: TabBar
+
+var setup_in_progress := false
+var plugin_active := false
 
 
 func _enter_tree() -> void:
 	print("Scene Tab 3D + Script Tabs plugin loaded")
 
-	# When changing scenes normally, switch back to the 3D editor.
-	scene_changed.connect(_on_scene_changed)
+	plugin_active = true
+
+	if not scene_changed.is_connected(_on_scene_changed):
+		scene_changed.connect(_on_scene_changed)
 
 	var script_editor := EditorInterface.get_script_editor()
 
-	# Keep our custom tabs synced with Godot's real script tabs.
-	script_editor.editor_script_changed.connect(_on_script_changed)
-	script_editor.script_close.connect(_on_script_closed)
+	if not script_editor.editor_script_changed.is_connected(_on_script_changed):
+		script_editor.editor_script_changed.connect(_on_script_changed)
 
-	# Wait until Godot's editor UI is fully built.
-	call_deferred("_setup_script_tabs")
+	if not script_editor.script_close.is_connected(_on_script_closed):
+		script_editor.script_close.connect(_on_script_closed)
+
+	# Godot's scene-tab UI may not exist yet during editor startup.
+	call_deferred("_ensure_script_tabs")
 
 
 func _exit_tree() -> void:
+	plugin_active = false
+
 	if scene_changed.is_connected(_on_scene_changed):
 		scene_changed.disconnect(_on_scene_changed)
 
@@ -35,6 +45,9 @@ func _exit_tree() -> void:
 	if is_instance_valid(script_tabs):
 		script_tabs.queue_free()
 
+	script_tabs = null
+	setup_in_progress = false
+
 
 # -------------------------------------------------------------------
 # Scene tab -> 3D
@@ -42,6 +55,11 @@ func _exit_tree() -> void:
 
 func _on_scene_changed(scene_root: Node) -> void:
 	print("Scene changed to: ", scene_root)
+
+	# If startup happened before the scene-tab UI existed,
+	# this gives us another chance to create our custom tabs.
+	call_deferred("_ensure_script_tabs")
+
 	call_deferred("_switch_to_3d")
 
 
@@ -49,6 +67,9 @@ func _switch_to_3d() -> void:
 	# Waiting two frames was what made this work reliably before.
 	await get_tree().process_frame
 	await get_tree().process_frame
+
+	if not plugin_active:
+		return
 
 	print("Switching to 3D")
 	EditorInterface.set_main_screen_editor("3D")
@@ -58,32 +79,73 @@ func _switch_to_3d() -> void:
 # Custom script tabs
 # -------------------------------------------------------------------
 
-func _setup_script_tabs() -> void:
-	await get_tree().process_frame
+func _ensure_script_tabs() -> void:
+	if not plugin_active:
+		return
 
-	var scene_tabs := _find_scene_tab_bar()
+	# Already set up.
+	if is_instance_valid(script_tabs):
+		_refresh_tabs()
+		return
 
-	if scene_tabs == null:
-		push_error("Could not find scene tabs")
+	# Prevent multiple startup/script-change callbacks from all
+	# running their own retry loops.
+	if setup_in_progress:
+		return
+
+	setup_in_progress = true
+
+	# The editor UI is built asynchronously during startup.
+	# Wait until the real scene TabBar exists.
+	while plugin_active:
+		var scene_tabs := _find_scene_tab_bar()
+
+		if scene_tabs != null:
+			_create_script_tabs(scene_tabs)
+			setup_in_progress = false
+			return
+
+		await get_tree().process_frame
+
+	setup_in_progress = false
+
+
+func _create_script_tabs(scene_tabs: TabBar) -> void:
+	if not plugin_active:
+		return
+
+	if is_instance_valid(script_tabs):
 		return
 
 	script_tabs = TabBar.new()
+	script_tabs.name = "CustomScriptTabs"
+
 	script_tabs.clip_tabs = false
 
 	# Show an X only on the selected script.
-	script_tabs.tab_close_display_policy = TabBar.CLOSE_BUTTON_SHOW_ACTIVE_ONLY
+	script_tabs.tab_close_display_policy = (
+		TabBar.CLOSE_BUTTON_SHOW_ACTIVE_ONLY
+	)
 
-	script_tabs.tab_clicked.connect(_on_script_tab_clicked)
-	script_tabs.tab_close_pressed.connect(_on_script_tab_close_pressed)
+	script_tabs.tab_clicked.connect(
+		_on_script_tab_clicked
+	)
+
+	script_tabs.tab_close_pressed.connect(
+		_on_script_tab_close_pressed
+	)
 
 	# Put our script tabs directly beside Godot's scene tabs.
 	var parent := scene_tabs.get_parent()
 
 	parent.add_child(script_tabs)
+
 	parent.move_child(
 		script_tabs,
 		scene_tabs.get_index() + 1
 	)
+
+	print("Script Tabs: Custom tabs created")
 
 	_refresh_tabs()
 
@@ -100,7 +162,8 @@ func _on_script_tab_clicked(index: int) -> void:
 	EditorInterface.edit_script(script)
 	EditorInterface.set_main_screen_editor("Script")
 
-	script_tabs.current_tab = index
+	if is_instance_valid(script_tabs):
+		script_tabs.current_tab = index
 
 
 func _on_script_tab_close_pressed(index: int) -> void:
@@ -118,7 +181,8 @@ func _on_script_tab_close_pressed(index: int) -> void:
 
 	if path in unsaved_files:
 		push_warning(
-			"Script has unsaved changes. Save it before closing: " + path
+			"Script has unsaved changes. Save it before closing: "
+			+ path
 		)
 
 		EditorInterface.edit_script(script)
@@ -128,58 +192,35 @@ func _on_script_tab_close_pressed(index: int) -> void:
 	script_editor.close_file(path)
 
 	await get_tree().process_frame
+
 	_refresh_tabs()
 
-
-func _find_native_script_tab_bar(node: Node) -> TabBar:
-	var script_editor := EditorInterface.get_script_editor()
-	var open_scripts := script_editor.get_open_scripts()
-
-	if node is TabBar:
-		var tab_bar := node as TabBar
-
-		# Don't accidentally find our custom tab bar.
-		if tab_bar != script_tabs:
-			if tab_bar.tab_count == open_scripts.size():
-				if _tab_bar_matches_scripts(tab_bar, open_scripts):
-					return tab_bar
-
-	for child in node.get_children():
-		var found := _find_native_script_tab_bar(child)
-
-		if found != null:
-			return found
-
-	return null
-
-
-func _tab_bar_matches_scripts(
-	tab_bar: TabBar,
-	scripts: Array
-) -> bool:
-	for i in scripts.size():
-		var script: Script = scripts[i]
-		var expected_name := script.resource_path.get_file()
-
-		if tab_bar.get_tab_title(i) != expected_name:
-			return false
-
-	return true
-	
 
 # -------------------------------------------------------------------
 # Script tab synchronization
 # -------------------------------------------------------------------
 
 func _on_script_changed(_script: Script) -> void:
-	# Wait until Godot updates its internal open-script state.
+	# Godot may have loaded the plugin before the scene-tab UI.
+	# Make sure our custom TabBar exists.
+	call_deferred("_ensure_script_tabs")
+
+	# Wait until Godot updates its internal script state.
 	await get_tree().process_frame
+
+	if not plugin_active:
+		return
+
 	_refresh_tabs()
 
 
 func _on_script_closed(_script: Script) -> void:
 	# script_close happens before the script disappears from the list.
 	await get_tree().process_frame
+
+	if not plugin_active:
+		return
+
 	_refresh_tabs()
 
 
@@ -201,7 +242,9 @@ func _refresh_tabs() -> void:
 	var current_script := script_editor.get_current_script()
 
 	if current_script != null:
-		var current_index := open_scripts.find(current_script)
+		var current_index := open_scripts.find(
+			current_script
+		)
 
 		if current_index != -1:
 			script_tabs.current_tab = current_index
@@ -214,6 +257,11 @@ func _refresh_tabs() -> void:
 func _find_scene_tab_bar() -> TabBar:
 	var root := EditorInterface.get_base_control()
 	var open_scene_paths := EditorInterface.get_open_scenes()
+
+	# Avoid accidentally matching some unrelated empty TabBar
+	# while Godot is still starting.
+	if open_scene_paths.is_empty():
+		return null
 
 	var scene_names: Array[String] = []
 
@@ -232,7 +280,6 @@ func _find_matching_scene_tab_bar(
 	node: Node,
 	scene_names: Array[String]
 ) -> TabBar:
-
 	if node is TabBar:
 		var tab_bar := node as TabBar
 
