@@ -9,7 +9,7 @@ var plugin_active := false
 
 
 func _enter_tree() -> void:
-	print("Scene Tab 3D + Script Tabs plugin loaded")
+	print("Script Tabs plugin loaded")
 
 	plugin_active = true
 
@@ -54,7 +54,7 @@ func _exit_tree() -> void:
 # -------------------------------------------------------------------
 
 func _on_scene_changed(scene_root: Node) -> void:
-	print("Scene changed to: ", scene_root)
+	#print("Scene changed to: ", scene_root)
 
 	# If startup happened before the scene-tab UI existed,
 	# this gives us another chance to create our custom tabs.
@@ -71,7 +71,7 @@ func _switch_to_3d() -> void:
 	if not plugin_active:
 		return
 
-	print("Switching to 3D")
+	#print("Switching to 3D")
 	EditorInterface.set_main_screen_editor("3D")
 
 
