@@ -3,6 +3,7 @@ extends EditorPlugin
 
 
 var script_tabs: TabBar
+var scene_tabs: TabBar
 
 var setup_in_progress := false
 var plugin_active := false
@@ -34,6 +35,10 @@ func _exit_tree() -> void:
 	if scene_changed.is_connected(_on_scene_changed):
 		scene_changed.disconnect(_on_scene_changed)
 
+	if is_instance_valid(scene_tabs):
+		if scene_tabs.tab_clicked.is_connected(_on_scene_tab_clicked):
+			scene_tabs.tab_clicked.disconnect(_on_scene_tab_clicked)
+
 	var script_editor := EditorInterface.get_script_editor()
 
 	if script_editor.editor_script_changed.is_connected(_on_script_changed):
@@ -46,6 +51,7 @@ func _exit_tree() -> void:
 		script_tabs.queue_free()
 
 	script_tabs = null
+	scene_tabs = null
 	setup_in_progress = false
 
 
@@ -53,9 +59,7 @@ func _exit_tree() -> void:
 # Scene tab -> 3D
 # -------------------------------------------------------------------
 
-func _on_scene_changed(scene_root: Node) -> void:
-	#print("Scene changed to: ", scene_root)
-
+func _on_scene_changed(_scene_root: Node) -> void:
 	# If startup happened before the scene-tab UI existed,
 	# this gives us another chance to create our custom tabs.
 	call_deferred("_ensure_script_tabs")
@@ -63,15 +67,20 @@ func _on_scene_changed(scene_root: Node) -> void:
 	call_deferred("_switch_to_3d")
 
 
+func _on_scene_tab_clicked(_index: int) -> void:
+	# Unlike scene_changed, this also fires if the user clicks
+	# the scene tab that is already selected.
+	call_deferred("_switch_to_3d")
+
+
 func _switch_to_3d() -> void:
-	# Waiting two frames was what made this work reliably before.
+	# Waiting two frames makes the editor switch reliably.
 	await get_tree().process_frame
 	await get_tree().process_frame
 
 	if not plugin_active:
 		return
 
-	#print("Switching to 3D")
 	EditorInterface.set_main_screen_editor("3D")
 
 
@@ -98,10 +107,10 @@ func _ensure_script_tabs() -> void:
 	# The editor UI is built asynchronously during startup.
 	# Wait until the real scene TabBar exists.
 	while plugin_active:
-		var scene_tabs := _find_scene_tab_bar()
+		var found_scene_tabs := _find_scene_tab_bar()
 
-		if scene_tabs != null:
-			_create_script_tabs(scene_tabs)
+		if found_scene_tabs != null:
+			_create_script_tabs(found_scene_tabs)
 			setup_in_progress = false
 			return
 
@@ -110,12 +119,19 @@ func _ensure_script_tabs() -> void:
 	setup_in_progress = false
 
 
-func _create_script_tabs(scene_tabs: TabBar) -> void:
+func _create_script_tabs(found_scene_tabs: TabBar) -> void:
 	if not plugin_active:
 		return
 
 	if is_instance_valid(script_tabs):
 		return
+
+	# Keep a reference to Godot's real scene TabBar.
+	scene_tabs = found_scene_tabs
+
+	# This fires even when clicking the currently-selected scene tab.
+	if not scene_tabs.tab_clicked.is_connected(_on_scene_tab_clicked):
+		scene_tabs.tab_clicked.connect(_on_scene_tab_clicked)
 
 	script_tabs = TabBar.new()
 	script_tabs.name = "CustomScriptTabs"
@@ -192,6 +208,9 @@ func _on_script_tab_close_pressed(index: int) -> void:
 	script_editor.close_file(path)
 
 	await get_tree().process_frame
+
+	if not plugin_active:
+		return
 
 	_refresh_tabs()
 
